@@ -52,6 +52,26 @@ class MapLibreMapStateNative extends MapLibreMapState {
   CameraPosition? _eventCamera;
 
   var _gestureActive = false;
+
+  /// Whether a released gesture still flings. The map applies gesture deltas
+  /// later than they're sent, so camera changes from the gesture's last moves
+  /// can arrive before its momentum starts. The move ends with the momentum.
+  var _gestureFlinging = false;
+
+  /// Counts the flings and their ends, so that the end of a fling that
+  /// already ended, or that a later one replaced, does nothing.
+  var _flings = 0;
+
+  /// Ends a running fling as its own move, before a camera change that isn't
+  /// part of it. The fling's own end resets [_gestureFlinging] too, but a
+  /// flag that stayed set would keep every later move from ending.
+  void _endFling() {
+    if (!_gestureFlinging) return;
+    _gestureFlinging = false;
+    _flings++;
+    _onCameraIdle();
+  }
+
   var _cameraMoving = false;
 
   /// The running camera animation, to jump to its target when the map
@@ -176,6 +196,68 @@ class MapLibreMapStateNative extends MapLibreMapState {
     }
   }
 
+  /// Completes with [style] once it is set, and is replaced while another
+  /// style loads, see [_styleLoading].
+  var _styleReady = Completer<StyleControllerNative>();
+
+  /// Makes [_onStyleImageMissing] wait for the style that loads: until then
+  /// [style] is the replaced style, or null.
+  void _styleLoading() {
+    if (_styleReady.isCompleted) _styleReady = Completer();
+  }
+
+  /// The [MapLibreMap.resolveStyleImage] calls in progress, by the
+  /// [_styleReady] of their style and the image id.
+  final _resolvingImages = <(Object, String), Future<StyleControllerNative?>>{};
+
+  /// Runs [MapLibreMap.resolveStyleImage], then calls
+  /// [MapLibreMap.onStyleImageMissing] if the style still lacks the image.
+  Future<void> _onStyleImageMissing(String id) async {
+    if (effectiveWidget.resolveStyleImage != null) {
+      // The runtime may ask again while the image resolves. The first event
+      // resolves it and reports it if it is still missing.
+      final key = (_styleReady, id);
+      if (_resolvingImages.containsKey(key)) return;
+      final resolving = _resolvingImages[key] = _resolveStyleImage(id);
+      final StyleControllerNative? style;
+      try {
+        style = await resolving;
+      } finally {
+        unawaited(_resolvingImages.remove(key));
+      }
+      // An image of a style that was replaced meanwhile is not reported: the
+      // replaced controller no longer has the images of the map.
+      bool current() => !_disposed && identical(style, this.style);
+      if (style == null || !current()) return;
+      if (await style.hasImage(id) || !current()) return;
+    }
+    effectiveWidget.onStyleImageMissing?.call(
+      MapEventStyleImageMissing(id: id),
+    );
+  }
+
+  /// Waits for the style that loads and runs [MapLibreMap.resolveStyleImage]
+  /// on it. Returns the style, or null once the map is disposed.
+  Future<StyleControllerNative?> _resolveStyleImage(String id) async {
+    final style = await _styleReady.future;
+    if (_disposed) return null;
+    final resolve = effectiveWidget.resolveStyleImage;
+    if (resolve == null) return style;
+    try {
+      await resolve(style, id);
+    } on Object catch (error, stack) {
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          library: 'maplibre_native',
+          context: ErrorDescription('while resolving the style image "$id"'),
+        ),
+      );
+    }
+    return style;
+  }
+
   /// Submits the options, initial camera, and style of a new [map].
   Future<void> _setUp(mln.MapHandle map) async {
     _map = map;
@@ -292,6 +374,7 @@ class MapLibreMapStateNative extends MapLibreMapState {
     final map = _map;
     if (map == null) return;
     _cancelAnimation();
+    _endFling();
     _nextChangeReason = CameraChangeReason.programmatic;
     map.discarding.updateCamera(
       mln.CameraUpdate(camera: camera.toCameraUpdate().toMln()),
@@ -352,6 +435,7 @@ class MapLibreMapStateNative extends MapLibreMapState {
         // transition until its last one ended.
         final snapshot = _map?.getSnapshot();
         if (!_gestureActive &&
+            !_gestureFlinging &&
             snapshot != null &&
             !snapshot.transitionInProgress) {
           _onCameraIdle();
@@ -385,12 +469,10 @@ class MapLibreMapStateNative extends MapLibreMapState {
           const MapEventLoadingFinished(),
         );
       case mln.RuntimeEventType.mapStyleImageMissing:
-        final onStyleImageMissing = effectiveWidget.onStyleImageMissing;
-        if (onStyleImageMissing == null) return;
         if (event.payload case mln.RuntimeEventPayloadStyleImage(
           :final value,
         )) {
-          onStyleImageMissing(MapEventStyleImageMissing(id: value.imageId));
+          unawaited(_onStyleImageMissing(value.imageId));
         }
       case mln.RuntimeEventType.mapTileAction:
         final onTile = effectiveWidget.onTile;
@@ -536,6 +618,7 @@ class MapLibreMapStateNative extends MapLibreMapState {
     mln.MapHandle map,
     mln.CameraUpdate update,
   ) async {
+    _endFling();
     _nextChangeReason = CameraChangeReason.programmatic;
     final animates =
         update.mode != mln.CameraUpdateMode.jump && !isRenderingPaused;
@@ -579,6 +662,7 @@ class MapLibreMapStateNative extends MapLibreMapState {
   Future<void> _onStyleLoaded() async {
     final map = _map;
     if (map == null) return;
+    _styleLoading();
     if (_constraintsAfterStyle) {
       _constraintsAfterStyle = false;
       await _applyOptions();
@@ -608,6 +692,7 @@ class MapLibreMapStateNative extends MapLibreMapState {
     }
     _loadingStyle = null;
     style = styleController;
+    if (!_styleReady.isCompleted) _styleReady.complete(styleController);
     effectiveWidget.onStyleLoaded?.call(styleController);
     attachAnnotations(styleController);
     // Refresh the widgets in MapLibreMap.children.
@@ -895,6 +980,7 @@ class MapLibreMapStateNative extends MapLibreMapState {
     bool stale() => _map != map || request != _styleRequest;
     this.style?.markReplaced();
     _loadingStyle?.markReplaced();
+    _styleLoading();
     detachAnnotations();
     final Future<mln.CommandCompletion> load;
     switch (style) {
@@ -987,6 +1073,7 @@ class _NativeGestureCamera implements GestureCameraSink {
     // gesture is active, which would otherwise keep the old move going.
     _state
       .._cancelAnimation()
+      .._endFling()
       .._onCameraIdle()
       .._gestureActive = true
       .._nextChangeReason = CameraChangeReason.gesture;
@@ -1029,8 +1116,14 @@ class _NativeGestureCamera implements GestureCameraSink {
         .._onCameraIdle();
       return;
     }
+    final map = _state._map;
+    if (map == null) return;
     final anchor = velocity.around?.toMln();
-    _state._applyDelta(
+    final fling = ++_state._flings;
+    _state._gestureFlinging = true;
+    // Not discarded: a fling that the map rejects never runs its end handler,
+    // so it ends here.
+    final applied = map.applyCameraDelta(
       mln.CameraDelta(
         gesturePhase: mln.GesturePhase.end,
         momentum: mln.GestureMomentum(
@@ -1051,10 +1144,21 @@ class _NativeGestureCamera implements GestureCameraSink {
         animation: mln.AnimationOptions(
           endHandler: mln.CameraTransitionHandler(
             callback: (_) {
-              if (!_state._gestureActive) _state._onCameraIdle();
+              // A later gesture or camera change already ended this fling's
+              // move, and may have started its own.
+              if (_state._flings != fling) return;
+              _state._endFling();
             },
           ),
         ),
+      ),
+    );
+    unawaited(
+      applied.then<void>(
+        (_) {},
+        onError: (Object _) {
+          if (_state._flings == fling) _state._endFling();
+        },
       ),
     );
   }
@@ -1067,6 +1171,7 @@ class _NativeGestureCamera implements GestureCameraSink {
   }) {
     _state
       .._cancelAnimation()
+      .._endFling()
       .._nextChangeReason = CameraChangeReason.gesture;
     _state._applyDelta(
       mln.CameraDelta(

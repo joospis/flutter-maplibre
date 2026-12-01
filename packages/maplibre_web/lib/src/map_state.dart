@@ -87,6 +87,39 @@ final class MapLibreMapStateWeb extends MapLibreMapState {
   @override
   StyleControllerWeb? style;
 
+  /// Completes with [style] once the style that loads has loaded, and is
+  /// replaced by [_setStyle] while another style loads.
+  var _styleReady = Completer<StyleControllerWeb>();
+
+  /// The [MapLibreMap.resolveStyleImage] calls in progress, by the
+  /// [_styleReady] of their style and the image id.
+  final _resolvingImages = <(Object, String), Future<void>>{};
+
+  /// The images that gl-js is about to report for a style that was replaced
+  /// while they resolved, with the number of reports to skip.
+  final _replacedMissingImages = <String, int>{};
+
+  /// Runs [MapLibreMap.resolveStyleImage] for [id]. Tiles ask for images
+  /// before the style controller exists, and after setStyle until the new
+  /// style loads, so this waits for the controller of the loading style.
+  Future<void> _resolveStyleImage(String id) => _styleReady.future
+      .then((style) {
+        final resolve = effectiveWidget.resolveStyleImage;
+        if (resolve == null || !mounted) return null;
+        return resolve(style, id);
+      })
+      // gl-js ignores a failed resolver, so its error is reported here.
+      .catchError((Object error, StackTrace stack) {
+        FlutterError.reportError(
+          FlutterErrorDetails(
+            exception: error,
+            stack: stack,
+            library: 'maplibre_web',
+            context: ErrorDescription('while resolving the style image "$id"'),
+          ),
+        );
+      });
+
   @override
   void initState() {
     platformViewRegistry.registerViewFactory(viewName, (
@@ -152,9 +185,12 @@ final class MapLibreMapStateWeb extends MapLibreMapState {
       }
 
       // add callbacks
+      // style.load, not load: load waits for the tiles of the first viewport,
+      // and those wait for the images of the resolver, which waits for the
+      // style controller.
       _map.on(
-        interop.MapEventType.load,
-        (interop.MapMouseEvent event) {
+        interop.MapEventType.styleLoad,
+        (JSAny _) {
           _onStyleLoaded();
         }.toJS,
       );
@@ -213,11 +249,55 @@ final class MapLibreMapStateWeb extends MapLibreMapState {
           );
         }.toJS,
       );
+      // gl-js awaits the resolver, then fires styleimagemissing for the
+      // images that are still missing.
+      _map.setMissingStyleImageResolver(
+        ((String id) {
+          if (effectiveWidget.resolveStyleImage == null) return null;
+          // gl-js asks once per tile batch, so the requests of one image share
+          // a resolve, until it completes or the style changes.
+          final ready = _styleReady;
+          final styleObject = _map.styleObject;
+          final key = (ready, id);
+          final resolving = _resolvingImages[key] ??= _resolveStyleImage(id)
+              .whenComplete(() {
+                // Not returned: whenComplete would wait for this very future.
+                _resolvingImages.remove(key);
+              });
+          return resolving.then((_) {
+            // gl-js reports the image right after this request, also when
+            // the style was replaced meanwhile, as a diffed setStyle keeps
+            // its style object. The image of a replaced style isn't reported.
+            // A style rebuilt from scratch is a new style object, and the
+            // report of the old one never reaches the map.
+            if (ready != _styleReady &&
+                _map.styleObject == styleObject &&
+                !_map.hasImage(id)) {
+              _replacedMissingImages.update(
+                id,
+                (count) => count + 1,
+                ifAbsent: () => 1,
+              );
+            }
+          }).toJS;
+        }).toJS,
+      );
       _map.on(
         interop.MapEventType.styleImageMissing,
         (interop.MapStyleImageMissingEvent event) {
+          final id = event.id;
+          switch (_replacedMissingImages[id]) {
+            case null:
+              break;
+            case 1:
+              _replacedMissingImages.remove(id);
+              return;
+            case final count:
+              _replacedMissingImages[id] = count - 1;
+              return;
+          }
           effectiveWidget.onStyleImageMissing?.call(
-            MapEventStyleImageMissing(id: event.id),
+            MapEventStyleImageMissing(id: id),
           );
         }.toJS,
       );
@@ -892,14 +972,10 @@ final class MapLibreMapStateWeb extends MapLibreMapState {
   void _setStyle(MapStyle style) {
     // The map's style commands reach the new style from here on.
     this.style?.markReplaced();
+    if (_styleReady.isCompleted) _styleReady = Completer();
     // The layers of MapLibreMap.layers go with the old style.
     detachAnnotations();
-    _map.once(
-      interop.MapEventType.styleLoad,
-      (JSAny _) {
-        _onStyleLoaded();
-      }.toJS,
-    );
+    // The style.load listener of initState calls _onStyleLoaded.
     _map.setStyle(_jsStyle(style));
     _onLoadingStarted();
   }
@@ -969,6 +1045,7 @@ final class MapLibreMapStateWeb extends MapLibreMapState {
       ..load()
       ..applyGlobalState(options.globalState, previous: previous);
     style = styleCtrl;
+    if (!_styleReady.isCompleted) _styleReady.complete(styleCtrl);
     effectiveWidget.onStyleLoaded?.call(styleCtrl);
     attachAnnotations(styleCtrl);
     // setState is needed to refresh the flutter widgets used in MapLibreMap.children.

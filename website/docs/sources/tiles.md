@@ -105,6 +105,6 @@ MapLibreMap(
 ## Update tiles
 
 Change the tiles of a source with `style.sources.updateTiles` or
-`style.sources.updateTileJsonUrl`. Not on web, they remove the layers that use
-the source and add them back at their positions in one frame, as the map can't
-change them in place there.
+`style.sources.updateTileJsonUrl`. Except on web, they remove the layers that
+use the source and add them back at their positions in one frame, as the map
+can't change them in place there.

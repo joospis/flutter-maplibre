@@ -32,6 +32,7 @@ class MapLibreMap extends StatefulWidget {
     this.onIdle,
     this.onError,
     this.onStyleImageMissing,
+    this.resolveStyleImage,
     this.onLoadingStarted,
     this.onLoadingFinished,
     this.onSourceChanged,
@@ -76,6 +77,7 @@ class MapLibreMap extends StatefulWidget {
     this.onIdle,
     this.onError,
     this.onStyleImageMissing,
+    this.resolveStyleImage,
     this.onLoadingStarted,
     this.onLoadingFinished,
     this.onSourceChanged,
@@ -249,12 +251,21 @@ class MapLibreMap extends StatefulWidget {
   /// Called when the style, a source, glyphs or a sprite fail to load, or
   /// the map fails to render.
   ///
-  /// Not on web, errors are printed to the log while this is not set.
+  /// Except on web, errors are printed to the log while this is not set.
   final MapEventCallback<MapEventError>? onError;
 
   /// Called when a layer uses an image that the style doesn't have. Add it
   /// with [StyleController.addImage] to show it.
   final MapEventCallback<MapEventStyleImageMissing>? onStyleImageMissing;
+
+  /// Called when a layer uses an image that the style doesn't have, to add
+  /// it, for example with [StyleController.addImage]. The map waits for the
+  /// returned [Future], and calls [onStyleImageMissing] only if the image is
+  /// still missing. Errors it throws are reported to [FlutterError.onError].
+  ///
+  /// Except on web, the frame that needs the image is drawn without it, and the
+  /// icon shows once the image is added.
+  final StyleImageResolver? resolveStyleImage;
 
   /// Called when the map starts to load a style.
   final MapEventCallback<MapEventLoadingStarted>? onLoadingStarted;
@@ -274,7 +285,7 @@ class MapLibreMap extends StatefulWidget {
   /// Not on web.
   final MapEventCallback<MapEventTile>? onTile;
 
-  /// Called whenever the map rendered a frame. Not on web, it holds the
+  /// Called whenever the map rendered a frame. Except on web, it holds the
   /// frame's statistics.
   final MapEventCallback<MapEventRenderFrame>? onRenderFrame;
 

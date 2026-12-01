@@ -10,6 +10,9 @@
   `StyleController.globalState` reads.
 - `StyleController.light` reads and changes the style's light, and
   `StyleController.transition` its default transition.
+- Style images: `StyleController.hasImage`, `getImage`, `updateImage` and
+  `updateImageFromUiImage`, `StyleImageOptions.keepUnused` (not on web), and
+  `MapLibreMap.resolveStyleImage` to add missing images on demand.
 - Debugging: `MapOptions.debugOverlays` draws tile borders, collision boxes,
   overdraw and rendering stats, `MapLibreLog.onMessage` receives the map log
   (not on web) and `MapController.dumpDebugLogs` logs the map state.

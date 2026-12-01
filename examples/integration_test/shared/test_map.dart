@@ -296,6 +296,7 @@ Future<TestMap> pumpMap(
   List<Widget> children = const [],
   bool paused = false,
   CameraPosition? camera,
+  StyleImageResolver? resolveStyleImage,
   MapEventCallback<MapEventRenderFrame>? onRenderFrame,
   void Function(MapEvent event)? onEvent,
 }) async {
@@ -320,6 +321,7 @@ Future<TestMap> pumpMap(
       onEvent?.call(event);
     },
     onRenderFrame: onRenderFrame,
+    resolveStyleImage: resolveStyleImage,
     paused: paused,
     children: children,
   );
@@ -367,6 +369,7 @@ class MapApp extends StatelessWidget {
     this.onStyleLoaded,
     this.onEvent,
     this.onRenderFrame,
+    this.resolveStyleImage,
     this.children = const [],
     this.paused = false,
     super.key,
@@ -379,6 +382,7 @@ class MapApp extends StatelessWidget {
   final StyleLoadedCallback? onStyleLoaded;
   final void Function(MapEvent event)? onEvent;
   final MapEventCallback<MapEventRenderFrame>? onRenderFrame;
+  final StyleImageResolver? resolveStyleImage;
   final List<Widget> children;
   final bool paused;
 
@@ -407,6 +411,7 @@ class MapApp extends StatelessWidget {
           onIdle: onEvent,
           onError: onEvent,
           onStyleImageMissing: onEvent,
+          resolveStyleImage: resolveStyleImage,
           onLoadingStarted: onEvent,
           onLoadingFinished: onEvent,
           onSourceChanged: onEvent,
@@ -440,6 +445,7 @@ class MapApp extends StatelessWidget {
           onIdle: onEvent,
           onError: onEvent,
           onStyleImageMissing: onEvent,
+          resolveStyleImage: resolveStyleImage,
           onLoadingStarted: onEvent,
           onLoadingFinished: onEvent,
           onSourceChanged: onEvent,

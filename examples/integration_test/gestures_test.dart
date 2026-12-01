@@ -40,6 +40,15 @@ Future<void> _mouseDrag(
   await gesture.up();
 }
 
+/// Expects [actual] at the camera [expected].
+void _expectCamera(CameraPosition actual, CameraPosition expected) {
+  expect(actual.center.lon, closeTo(expected.center.lon, 1e-6));
+  expect(actual.center.lat, closeTo(expected.center.lat, 1e-6));
+  expect(actual.zoom, closeTo(expected.zoom, 1e-6));
+  expect(actual.bearing, closeTo(expected.bearing, 1e-6));
+  expect(actual.pitch, closeTo(expected.pitch, 1e-6));
+}
+
 /// The signed bearing change from [before] to [after], in (-180, 180].
 double _turned(CameraPosition before, CameraPosition after) {
   final delta = (after.bearing - before.bearing) % 360;
@@ -186,6 +195,67 @@ void runTests() {
       );
       final end = await map.waitForEvent<MapEventCameraMoveEnd>(since: since);
       expect(end.camera.zoom, greaterThanOrEqualTo(flung.zoom));
+      // The pinch and its fling are one move, which ends where the camera
+      // stays.
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      await tester.pump();
+      final events = map.events.skip(since);
+      expect(events.whereType<MapEventCameraMoveStart>(), hasLength(1));
+      expect(events.whereType<MapEventCameraMoveEnd>(), hasLength(1));
+      _expectCamera(end.camera, map.controller.getCamera());
+    }, skip: kIsWeb);
+
+    testWidgets('a camera animation during a fling is a move of its own', (
+      tester,
+    ) async {
+      final map = await pumpMap(tester, options: _options());
+      final before = map.controller.getCamera();
+      final since = map.events.length;
+      // As in the pan momentum test, each move is shown before the next, so
+      // that the release flings.
+      final gesture = await tester.startGesture(map.toGlobal(map.center));
+      var lon = before.center.lon;
+      for (var i = 1; i <= 3; i++) {
+        await gesture.moveBy(
+          const Offset(-60, 0),
+          timeStamp: Duration(milliseconds: 16 * i),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+        if (i == 3) break;
+        final moved = await map.waitForCamera(
+          (camera) => camera.center.lon > lon + 0.001,
+        );
+        lon = moved.center.lon;
+      }
+      await gesture.up(timeStamp: const Duration(milliseconds: 49));
+
+      // Right away, while the fling runs.
+      final result = await map.pumpFuture(
+        map.controller.animateCamera(
+          const CameraUpdate.position(zoom: 6),
+          animation: const CameraAnimation.ease(
+            duration: Duration(milliseconds: 200),
+          ),
+        ),
+        reason: 'animateCamera',
+      );
+      expect(result, CameraAnimationResult.completed);
+      final end = await map.waitForEvent<MapEventCameraMoveEnd>(
+        since: since,
+        where: (event) => event.reason == CameraChangeReason.programmatic,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await tester.pump();
+      final events = map.events.skip(since);
+      expect(events.whereType<MapEventCameraMoveStart>().map((e) => e.reason), [
+        CameraChangeReason.gesture,
+        CameraChangeReason.programmatic,
+      ]);
+      expect(events.whereType<MapEventCameraMoveEnd>().map((e) => e.reason), [
+        CameraChangeReason.gesture,
+        CameraChangeReason.programmatic,
+      ]);
+      _expectCamera(end.camera, map.controller.getCamera());
     }, skip: kIsWeb);
 
     testWidgets('a drag is reported where it starts and ends', (tester) async {

@@ -76,6 +76,31 @@
   Web `addImage` decodes bytes with the browser's `createImageBitmap`, and
   the helpers hand their `ui.Image` to `addImageFromUiImage`, which passes
   its raw pixels (straight RGBA on web, premultiplied on native).
+- **`getImage` returns straight RGBA on every platform**, as gl-js does;
+  native unpremultiplies. `updateImage` checks the size on both platforms
+  (gl-js only fires an error event) and keeps the image's pixel ratio and
+  options (native reads them back, as the C API replaces the image).
+- **`resolveStyleImage` is awaited before `onStyleImageMissing`**, which
+  then only reports images that are still missing. On web it is gl-js's
+  `setMissingStyleImageResolver`; gl-js 6 made `styleimagemissing`
+  notify-only. It is on `MapLibreMap` only, not on `MapPlugin`. Tiles ask
+  for images before the style controller exists and, after a style change,
+  while it still belongs to the replaced style (native also hands out no
+  controller while it reads the new style), so the resolver awaits the
+  controller of the loading style on every platform. On web that
+  controller comes from `style.load`, for the first style too: `load`
+  waits for the tiles of the first viewport, which wait for the resolver,
+  so it would never fire.
+  gl-js asks once per tile batch, and the runtime may repeat the event, so
+  each platform runs one resolve per style and image id at a time; the
+  other requests share it (web) or are dropped (native, where the first
+  event reports the image if it is still missing). An image of a style that
+  was replaced while it resolved is not reported: native checks that the
+  style is still the map's, and web skips the report gl-js fires for it,
+  as a diffed `setStyle` keeps the gl-js style object, so the event can't
+  tell the styles apart. A style that gl-js rebuilds instead (a change it
+  can't diff) is a new style object, and the old one's report never
+  arrives, so web only skips a report while the style object is unchanged.
 - **Animations change paint, not data.** The animation page adds its path
   once and moves a `step` on `line-progress` in `LineStyleLayer.gradient`. A GeoJSON
   update per frame re-encodes the data in Dart, parses and indexes it on the

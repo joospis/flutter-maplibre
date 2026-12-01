@@ -81,3 +81,15 @@
 - Touch tilt and double-tap-drag are not tested on Windows touchscreens.
 - Web lost gl-js's keyboard navigation and shift-drag box zoom, which the
   shared recognizer doesn't offer, and its grab cursor.
+- No call lists the images of a style, so there is no `listImages`. The
+  missing-image event arrives after the frame was drawn without the image,
+  so `resolveStyleImage` adds it a frame late on native.
+- No call tells whether a style has an image or reads its size and options
+  alone, so `hasImage` and `updateImage` read the whole image back with
+  `getStyleImage`, copying every pixel across FFI (and `StyleImageInfo`
+  copies them again). That is a full read-back on every frame of an
+  animated icon, and after every `resolveStyleImage`.
+- The missing-image event doesn't say which style asked. The tiles of a
+  source that a style change keeps (same id and data) ask again for the
+  images of the replaced style, as requests of the new one, so native
+  resolves and reports those for the new style.

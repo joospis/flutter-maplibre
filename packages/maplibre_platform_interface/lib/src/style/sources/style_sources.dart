@@ -188,9 +188,10 @@ final class StyleSources extends Iterable<Source> implements Listenable {
 
   /// Replaces the tile URLs of the raster, raster DEM or vector source [id].
   ///
-  /// A source that had a TileJSON URL uses [tiles] from now on. Not on web,
-  /// the layers of the source are removed and added again, which [StyleLayer]
-  /// objects don't notice. The feature state of the source is cleared.
+  /// A source that had a TileJSON URL uses [tiles] from now on. Except on
+  /// web, the layers of the source are removed and added again, which
+  /// [StyleLayer] objects don't notice. The feature state of the source is
+  /// cleared.
   Future<void> updateTiles(String id, List<String> tiles) async {
     if (_detachedOrWarn()) return;
     final specification = {..._tileSpecification(id), 'tiles': tiles}
@@ -202,7 +203,7 @@ final class StyleSources extends Iterable<Source> implements Listenable {
   /// Replaces the TileJSON URL of the raster, raster DEM or vector source
   /// [id].
   ///
-  /// A source that had tile URLs uses [url] from now on. Not on web, the
+  /// A source that had tile URLs uses [url] from now on. Except on web, the
   /// layers of the source are removed and added again, which [StyleLayer]
   /// objects don't notice. The feature state of the source is cleared.
   Future<void> updateTileJsonUrl(String id, String url) async {
@@ -466,7 +467,7 @@ final class StyleSources extends Iterable<Source> implements Listenable {
   void _replaceTileSource(String id, Map<String, Object?> specification) {
     _sources[id] = Source.fromJson(id, specification);
     _specifications[id] = specification;
-    // Not on web, the map adds the source again without its feature state,
+    // Except on web, the map adds the source again without its feature state,
     // so it goes on every platform.
     _clearMapFeatureState(id);
   }

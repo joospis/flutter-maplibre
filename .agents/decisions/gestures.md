@@ -112,7 +112,13 @@
   default friction decay for pan, zoom and bearing), which the next
   gesture's begin stops. Native and web feel different on purpose: native
   uses the core's fling. The move ends from the end delta's transition end
-  handler, which also runs at once for a release too slow to fling.
+  handler, which also runs at once for a release too slow to fling. Until
+  then camera changes don't end the move, as the map applies the last
+  steps after the release. A fling that the map rejects, or a camera change
+  that isn't part of it (a gesture start, `zoomBy`, `moveCamera`,
+  `animateCamera`), ends the fling's move at once, so that a fling whose
+  handler never ran can't keep later moves from ending; an older fling's
+  handler then does nothing.
 - **On a Mercator map, web pans by working out the camera center in Dart**
   (`mercator_pan.dart`, as gl-js's own `setLocationAtPoint`) and jumps to
   it. gl-js's `easeTo` with a `center` and an `offset` constrains the
