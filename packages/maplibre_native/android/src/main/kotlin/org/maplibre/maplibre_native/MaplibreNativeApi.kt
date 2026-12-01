@@ -42,7 +42,7 @@ object MaplibreNativeApi {
 
     internal fun detach(engineId: Long) {
         val engine = engines.remove(engineId) ?: return
-        for (producer in engine.producers.values) producer.release()
+        for (producer in engine.producers.values) release(producer)
         engine.producers.clear()
     }
 
@@ -118,6 +118,16 @@ object MaplibreNativeApi {
         engineId: Long,
         textureId: Long,
     ) {
-        engines[engineId]?.producers?.remove(textureId)?.release()
+        engines[engineId]?.producers?.remove(textureId)?.let(::release)
+    }
+
+    /**
+     * Releases [producer] and lets go of its callback first. A callback left
+     * on the producer keeps the proxy alive for as long as Flutter keeps the
+     * producer, and with it the Dart listener.
+     */
+    private fun release(producer: TextureRegistry.SurfaceProducer) {
+        producer.setCallback(null)
+        producer.release()
     }
 }

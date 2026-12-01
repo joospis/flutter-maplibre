@@ -113,5 +113,7 @@ final class _SurfaceTarget extends FrameTarget {
 
   /// The session closed, so nothing presents to the surface anymore.
   @override
-  void dispose() => AndroidPlugin.disposeTexture(_texture);
+  void dispose() {
+    AndroidPlugin.disposeTexture(_texture);
+  }
 }

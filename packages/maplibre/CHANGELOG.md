@@ -29,6 +29,10 @@
 - A disposed map frees the frames that Flutter's texture cache kept for it,
   34 MB for a full-screen map on an iPhone 13 Pro. Only on iOS and macOS.
 
+### Bug Fixes
+
+- Android: a disposed map no longer stays in memory.
+
 ## 0.4.0
 
 `maplibre` is now a MapLibre
