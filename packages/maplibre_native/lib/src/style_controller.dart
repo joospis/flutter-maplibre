@@ -319,7 +319,7 @@ class StyleControllerNative extends StyleController
 
   @override
   void setLight(Map<String, Object?> json) =>
-      _map.discarding.setStyleLightJson(json);
+      _map.discarding.setStyleRootProperty('light', json);
 
   /// Sets the duration and delay. The C API sets every option a call leaves
   /// out to its default, so this turns placement transitions on.
@@ -510,19 +510,19 @@ class StyleControllerNative extends StyleController
   @override
   List<String> get attributions => _cachedAttributions;
 
-  /// MapLibre Native has only Mercator, so the map stays on it.
   @override
   void setProjection(Expression<MapProjection> projection) {
-    if (projection case Literal(value: MapProjection.mercator)) return;
-    if (_warnedProjection) return;
-    _warnedProjection = true;
-    debugPrint(
-      'maplibre: projections other than Mercator are only supported on web; '
-      'the map stays on Mercator.',
-    );
+    if (_replaced) return;
+    _map.discarding.setStyleRootProperty('projection', {
+      'type': projection.toJson(),
+    });
   }
 
-  static var _warnedProjection = false;
+  @override
+  void setStyleTerrain(Map<String, Object?>? json) {
+    if (_replaced) return;
+    _map.discarding.setStyleRootProperty('terrain', json);
+  }
 
   @override
   void dispose() {

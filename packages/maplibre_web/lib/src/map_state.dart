@@ -11,6 +11,7 @@ import 'dart:ui_web';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:maplibre_platform_interface/maplibre_platform_interface.dart';
@@ -74,11 +75,13 @@ final class MapLibreMapStateWeb extends MapLibreMapState {
     event.preventDefault();
   }).toJS;
 
+  late final _gestureCamera = _WebGestureCamera(this);
+
   @override
   late final GestureCameraSink gestureCamera =
       FrameAlignedGestureCamera.isNeeded
-      ? FrameAlignedGestureCamera(_WebGestureCamera(this))
-      : _WebGestureCamera(this);
+      ? FrameAlignedGestureCamera(_gestureCamera)
+      : _gestureCamera;
 
   /// Get the [MapOptions] from [MapLibreMap.options].
   @override
@@ -212,6 +215,11 @@ final class MapLibreMapStateWeb extends MapLibreMapState {
             style?.checkAttributions();
           }
           if (event.sourceDataType == 'metadata') style?.refreshTileJson();
+          // A tile of the terrain lifts the ground under the widgets.
+          if (style?.terrain case final terrain?
+              when event.sourceId == terrain.sourceId) {
+            _onViewChanged();
+          }
         }.toJS,
       );
       _map.on(
@@ -318,6 +326,7 @@ final class MapLibreMapStateWeb extends MapLibreMapState {
       _map.on(
         interop.MapEventType.projectionTransition,
         (interop.MapProjectionEvent event) {
+          _onViewChanged();
           final projection = event.newProjection.dartify();
           effectiveWidget.onProjectionChanged?.call(
             MapEventProjectionChanged(
@@ -330,6 +339,18 @@ final class MapLibreMapStateWeb extends MapLibreMapState {
               },
             ),
           );
+        }.toJS,
+      );
+      _map.on(
+        interop.MapEventType.terrain,
+        (interop.MapLibreEvent _) {
+          _onViewChanged();
+        }.toJS,
+      );
+      _map.on(
+        interop.MapEventType.resize,
+        (interop.MapLibreEvent _) {
+          _onViewChanged();
         }.toJS,
       );
       _updateRenderListener();
@@ -535,6 +556,19 @@ final class MapLibreMapStateWeb extends MapLibreMapState {
     );
   }
 
+  /// Rebuilds the widgets over the map, whose screen locations moved while
+  /// the camera stayed.
+  void _onViewChanged() {
+    if (!mounted) return;
+    final scheduler = SchedulerBinding.instance;
+    // gl-js may report it while Flutter builds or lays out the map.
+    if (scheduler.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      scheduler.addPostFrameCallback((_) => _onViewChanged());
+      return;
+    }
+    setState(() => viewRevision++);
+  }
+
   void _resizeMap() {
     final jsContainer = _map.getContainer();
     final jsCanvas = _map.getCanvas();
@@ -547,6 +581,7 @@ final class MapLibreMapStateWeb extends MapLibreMapState {
   @override
   void dispose() {
     _endAnimation(CameraAnimationResult.cancelled);
+    _gestureCamera.dispose();
     document.removeEventListener('contextmenu', _onContextMenu);
     _contextMenuTimer?.cancel();
     // Pending annotation work must not reach the map once it is gone.
@@ -634,6 +669,7 @@ final class MapLibreMapStateWeb extends MapLibreMapState {
 
   @override
   Future<void> moveCamera(CameraUpdate update) async {
+    _gestureCamera.stopSteps();
     final target = _targetReplacing(update, CameraAnimationResult.cancelled);
     // A move stops a running animation, even if there is nowhere to move.
     if (target == null) return stopCamera();
@@ -677,6 +713,7 @@ final class MapLibreMapStateWeb extends MapLibreMapState {
     CameraUpdate update, {
     CameraAnimation animation = const CameraAnimation.ease(),
   }) async {
+    _gestureCamera.stopSteps();
     // A later animation takes over, which completes the running one.
     final target = _targetReplacing(update, CameraAnimationResult.completed);
     if (target == null) return CameraAnimationResult.cancelled;
@@ -1062,9 +1099,36 @@ class _WebGestureCamera implements GestureCameraSink {
 
   interop.JsMap get _map => _state._map;
 
+  /// The clock of the step eases, in milliseconds.
+  final _clock = Stopwatch()..start();
+
+  double get _now => _clock.elapsedMicroseconds / 1000;
+
+  /// The ease of the zoom steps of [zoomBy], and where it is anchored.
+  StepEase? _zoomEase;
+  Offset _zoomAnchor = Offset.zero;
+
+  /// The frame callback that steps [_zoomEase].
+  int? _frameTick;
+
+  /// Whether a pointer gesture runs, which the step eases join.
+  var _pointerGesture = false;
+
+  /// Whether the pointer gesture turned the map, which then snaps to north
+  /// when it ends close to it.
+  var _rotated = false;
+
+  /// The velocity of a pointer gesture released while the step eases run,
+  /// which glides on once they end.
+  GestureVelocity? _pendingFling;
+
   @override
   void gestureStart() {
     if (!_state._mapCreated) return;
+    // A pointer takes over from the step eases, and starts a move of its own.
+    stopSteps();
+    _pointerGesture = true;
+    _rotated = false;
     _state._endAnimation(CameraAnimationResult.cancelled);
     // Catches a fling, whose end then reports the end of its move.
     _map.stop();
@@ -1076,6 +1140,7 @@ class _WebGestureCamera implements GestureCameraSink {
   @override
   void gestureUpdate(GestureCameraUpdate update) {
     if (!_state._mapCreated) return;
+    if (update.rotateBy != 0) _rotated = true;
     if (update.pans) {
       // Puts the location under the pointer where the pointer is now, which
       // keeps it under the pointer in every projection.
@@ -1185,7 +1250,19 @@ class _WebGestureCamera implements GestureCameraSink {
 
   @override
   void gestureEnd({GestureVelocity velocity = GestureVelocity.zero}) {
+    _pointerGesture = false;
     if (!_state._gestureMoving) return;
+    // Steps still easing finish their ease, and the release glides on after
+    // them.
+    if (_zoomEase != null) {
+      _pendingFling = velocity;
+      return;
+    }
+    _release(velocity);
+  }
+
+  /// Ends the move of a released pointer gesture, or glides on.
+  void _release(GestureVelocity velocity) {
     _state._gestureMoving = false;
     if (!_state._gestureMoveStarted) return;
     if (!_fling(velocity)) {
@@ -1193,21 +1270,35 @@ class _WebGestureCamera implements GestureCameraSink {
     }
   }
 
-  /// Pans, zooms and rotates on after a release at [velocity] as GL JS does,
-  /// slowing down. The fling's end reports the end of the move.
+  /// Pans, zooms and rotates on after a release at [velocity] with the
+  /// momentum of the native gesture recognizer, slowing down. A gesture that
+  /// turned the map snaps to north when it ends close to it, as the glide
+  /// ends or right away. The fling's end reports the end of the move.
   bool _fling(GestureVelocity velocity) {
-    final pan = _panInertia.glide(velocity.pan.distance);
-    final zoom = _zoomInertia.glide(velocity.zoom.abs());
-    final rotate = _bearingInertia.glide(velocity.rotate.abs());
-    final seconds = max(pan.seconds, max(zoom.seconds, rotate.seconds));
-    if (seconds == 0) return false;
-    final target = zoom.amount == 0 && rotate.amount == 0
+    final pan = panMomentum.glide(velocity.pan.distance);
+    final zoom = zoomMomentum.glide(velocity.zoom.abs());
+    final rotate = bearingMomentum.glide(velocity.rotate.abs());
+    var seconds = max(pan.seconds, max(zoom.seconds, rotate.seconds));
+    var target = zoom.distance == 0 && rotate.distance == 0
         ? _camera()
         : _cameraAround(
             velocity.around ?? _mapCenter,
-            zoomBy: zoom.amount * velocity.zoom.sign,
-            rotateBy: (rotate.amount * velocity.rotate.sign).clamp(-179, 179),
+            zoomBy: zoom.distance * velocity.zoom.sign,
+            rotateBy: (rotate.distance * velocity.rotate.sign).clamp(-179, 179),
           );
+    final bearing = target.bearing.toDouble();
+    final snapped = _rotated ? snapToNorth(bearing) : bearing;
+    final snaps = snapped != bearing;
+    if (seconds == 0 && !snaps) return false;
+    target = (
+      center: target.center,
+      zoom: target.zoom,
+      bearing: snapped,
+      pitch: target.pitch,
+    );
+    // A snap without a glide eases on its own.
+    final glides = seconds > 0;
+    if (!glides) seconds = northSnapDuration.inMicroseconds / 1e6;
     // The move already started with the gesture.
     _state
       .._gestureMoving = true
@@ -1217,11 +1308,14 @@ class _WebGestureCamera implements GestureCameraSink {
         center: target.center,
         zoom: target.zoom,
         bearing: target.bearing,
-        offset: pan.amount == 0
-            ? null
-            : (velocity.pan / velocity.pan.distance * pan.amount).toJs(),
+        // gl-js takes a null offset or easing as given, not as its default.
+        offset:
+            (pan.distance == 0
+                    ? Offset.zero
+                    : velocity.pan / velocity.pan.distance * pan.distance)
+                .toJs(),
         duration: seconds * 1000,
-        easing: _flingCurve.transform.toJS,
+        easing: (glides ? frictionCurve(seconds) : Curves.ease.transform).toJS,
         essential: true,
       ),
     );
@@ -1229,27 +1323,95 @@ class _WebGestureCamera implements GestureCameraSink {
     return true;
   }
 
+  /// Zooms by a discrete step, eased as the native gesture recognizer eases
+  /// it: over 200 ms, merged with the steps that follow quickly, and within
+  /// the zoom range.
   @override
-  void zoomBy(
-    double levels,
-    Offset around, {
-    Duration duration = Duration.zero,
-  }) {
-    if (!_state._mapCreated) return;
-    // Ends a running animation before working out the target, so that its
-    // end is reported.
-    _state._endAnimation(CameraAnimationResult.cancelled);
-    _map.stop();
-    final target = _cameraAround(around, zoomBy: levels);
-    _state._nextMoveByUser = true;
-    _map.easeTo(
-      interop.EaseToOptions(
-        center: target.center,
-        zoom: target.zoom,
-        duration: duration.inMilliseconds,
-        essential: true,
+  void zoomBy(double levels, Offset around) {
+    if (!_state._mapCreated || levels == 0 || !levels.isFinite) return;
+    if (!_state._gestureMoving) {
+      // Ends a running animation or fling as its own move, and starts a move
+      // of the steps.
+      _state._endAnimation(CameraAnimationResult.cancelled);
+      _map.stop();
+      _state
+        .._gestureMoving = true
+        .._gestureMoveStarted = false;
+    }
+    final zoom = _map.getZoom();
+    _zoomAnchor = around;
+    _zoomEase = StepEase.retarget(
+      _zoomEase,
+      levels,
+      _now,
+      limit: (distance) => distance.clamp(
+        min(_map.getMinZoom() - zoom, 0).toDouble(),
+        max(_map.getMaxZoom() - zoom, 0).toDouble(),
       ),
     );
+    _scheduleStep();
+  }
+
+  void _scheduleStep() {
+    if (_frameTick != null) return;
+    final scheduler = SchedulerBinding.instance;
+    _frameTick = scheduler.scheduleFrameCallback((_) {
+      _frameTick = null;
+      _step();
+    });
+    scheduler.scheduleFrame();
+  }
+
+  /// Applies what the zoom ease moved since the last frame.
+  void _step() {
+    final ease = _zoomEase;
+    if (ease == null || !_state._mapCreated) return;
+    final now = _now;
+    final levels = ease.step(now, limit: maxStepZoom);
+    if (levels != 0) {
+      _map.jumpTo(_cameraAround(_zoomAnchor, zoomBy: levels).options);
+    }
+    if (!ease.isDone(now)) {
+      _scheduleStep();
+      return;
+    }
+    _zoomEase = null;
+    if (_pointerGesture) return;
+    if (_pendingFling case final velocity?) {
+      _pendingFling = null;
+      if (_state._gestureMoving) _release(velocity);
+      return;
+    }
+    _endStepMove();
+  }
+
+  /// Ends the move of the steps.
+  void _endStepMove() {
+    if (!_state._gestureMoving) return;
+    _state._gestureMoving = false;
+    if (_state._gestureMoveStarted) _state._onCameraMoveEnd();
+  }
+
+  /// Stops the step eases where they are, before a camera change that isn't
+  /// part of them.
+  void stopSteps() {
+    if (_frameTick case final id?) {
+      SchedulerBinding.instance.cancelFrameCallbackWithId(id);
+      _frameTick = null;
+    }
+    _pendingFling = null;
+    if (_zoomEase == null) return;
+    _zoomEase = null;
+    if (!_pointerGesture) _endStepMove();
+  }
+
+  /// Stops the step eases with the map.
+  void dispose() {
+    if (_frameTick case final id?) {
+      SchedulerBinding.instance.cancelFrameCallbackWithId(id);
+      _frameTick = null;
+    }
+    _zoomEase = null;
   }
 
   Offset get _mapCenter {
@@ -1273,28 +1435,6 @@ extension on _WebCamera {
     pitch: pitch,
   );
 }
-
-/// How one part of a fling slows down, as in GL JS: the release speed counts
-/// `_flingLinearity` times, up to `maxSpeed`, and slows by `deceleration` per
-/// second.
-typedef _Inertia = ({double maxSpeed, double deceleration});
-
-extension on _Inertia {
-  /// How far a part released at [speed] moves on, and for how long.
-  ({double amount, double seconds}) glide(double speed) {
-    if (!speed.isFinite || speed <= 0) return (amount: 0, seconds: 0);
-    final start = min(speed * _flingLinearity, maxSpeed);
-    final seconds = start / (deceleration * _flingLinearity);
-    return (amount: start * seconds / 2, seconds: seconds);
-  }
-}
-
-// The inertia of MapLibre GL JS, in logical pixels, zoom levels and degrees.
-const _flingLinearity = 0.3;
-const _Inertia _panInertia = (maxSpeed: 1400, deceleration: 2500);
-const _Inertia _zoomInertia = (maxSpeed: 40, deceleration: 20);
-const _Inertia _bearingInertia = (maxSpeed: 360, deceleration: 1000);
-const _flingCurve = Cubic(0, 0, 0.3, 1);
 
 /// A running [MapLibreMapStateWeb.animateCamera], whose moves carry [id] in
 /// their event data.

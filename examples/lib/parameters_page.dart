@@ -12,6 +12,8 @@ class ParametersPage extends StatefulWidget {
 }
 
 class _ParametersPageState extends State<ParametersPage> {
+  MapController? _controller;
+  double _roll = 0;
   double _minZoom = 0;
   double _maxZoom = 22;
   double _minPitch = 0;
@@ -47,11 +49,34 @@ class _ParametersPageState extends State<ParametersPage> {
                   label: 'Pitch',
                   start: _minPitch,
                   end: _maxPitch,
-                  max: 85,
+                  max: 180,
                   onChanged: (range) => setState(() {
                     _minPitch = range.start;
                     _maxPitch = range.end;
                   }),
+                ),
+                SizedBox(
+                  width: 500,
+                  child: Row(
+                    children: [
+                      const Text('Roll'),
+                      Expanded(
+                        child: Slider(
+                          value: _roll,
+                          min: -180,
+                          max: 180,
+                          divisions: 360,
+                          label: _roll.round().toString(),
+                          onChanged: (roll) {
+                            setState(() => _roll = roll);
+                            _controller?.moveCamera(
+                              CameraUpdate.position(roll: roll),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
                 _SliderWidget(
                   label: 'Longitude',
@@ -96,6 +121,7 @@ class _ParametersPageState extends State<ParametersPage> {
                 maxBounds: _lngLatBounds,
                 initCamera: const CameraUpdate.position(zoom: 3),
               ),
+              onMapCreated: (controller) => _controller = controller,
             ),
           ),
         ],

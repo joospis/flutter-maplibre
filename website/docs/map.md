@@ -22,7 +22,7 @@ MapLibreMap(
     ),
     minZoom: 3,
     maxZoom: 18,
-    maxPitch: 60,
+    maxPitch: 85,
     maxBounds: GeoBox(west: 5, south: 45, east: 17, north: 55),
     movements: MapMovements(pitch: false),
   ),
@@ -39,7 +39,7 @@ MapLibreMap(
 | `movements`             | What the user may change, see [Gestures](#gestures).                            |
 | `gestures`              | Which gestures move the map, see [Gestures](#gestures).                         |
 | `fastPforEnabled`       | Decode MLT tiles that use FastPFOR, see [Sources](sources/tiles.md#maplibre-tiles-mlt). Only read once. Always on for web. |
-| `localIdeographFontFamily` | Draw CJK ideographs, kana and Hangul with the device's fonts, a CSS font-family list, instead of downloading the style's glyphs. Defaults to `'sans-serif'`; `null` draws the style's glyphs. Only read once. Only on iOS, macOS and web. |
+| `localIdeographFontFamily` | Draw CJK ideographs, kana and Hangul with the device's fonts, a CSS font-family list, instead of downloading the style's glyphs. Defaults to `'sans-serif'`; `null` draws the style's glyphs. Only read once. |
 
 ## Initial camera
 

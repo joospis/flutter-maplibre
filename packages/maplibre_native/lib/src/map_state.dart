@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/widgets.dart';
 import 'package:maplibre_native/src/extensions.dart';
 import 'package:maplibre_native/src/map_renderer.dart';
@@ -48,28 +49,29 @@ class MapLibreMapStateNative extends MapLibreMapState {
   /// move with the extent even while the camera stays.
   int? _shownExtentGeneration;
 
+  /// The style's projection in the frame on screen, which moves screen
+  /// locations, as a new extent does, while the camera stays.
+  mln.ProjectionDefinition? _shownViewProjection;
+
+  /// The terrain of the frame that Flutter shows, see [_onFrameShown].
+  StyleTerrain? _shownTerrain;
+
   /// The camera of the last camera event, to report each change once.
   CameraPosition? _eventCamera;
 
   var _gestureActive = false;
 
-  /// Whether a released gesture still flings. The map applies gesture deltas
-  /// later than they're sent, so camera changes from the gesture's last moves
-  /// can arrive before its momentum starts. The move ends with the momentum.
-  var _gestureFlinging = false;
-
-  /// Counts the flings and their ends, so that the end of a fling that
-  /// already ended, or that a later one replaced, does nothing.
-  var _flings = 0;
-
   /// Ends a running fling as its own move, before a camera change that isn't
-  /// part of it. The fling's own end resets [_gestureFlinging] too, but a
-  /// flag that stayed set would keep every later move from ending.
+  /// part of it.
   void _endFling() {
-    if (!_gestureFlinging) return;
-    _gestureFlinging = false;
-    _flings++;
-    _onCameraIdle();
+    if (_gestureCamera.stopFling()) _onCameraIdle();
+  }
+
+  /// Ends a running fling and stops the eases of discrete deltas, as their
+  /// own move, before a camera change of the app.
+  void _endGestureMotion() {
+    final steps = _gestureCamera.stopSteps();
+    if (_gestureCamera.stopFling() || steps) _onCameraIdle();
   }
 
   var _cameraMoving = false;
@@ -116,8 +118,10 @@ class MapLibreMapStateNative extends MapLibreMapState {
   /// is taken when the change is made.
   CameraChangeReason? _nextChangeReason;
 
+  late final _gestureCamera = _NativeGestureCamera(this);
+
   @override
-  late final GestureCameraSink gestureCamera = _NativeGestureCamera(this);
+  GestureCameraSink get gestureCamera => _gestureCamera;
 
   final GlobalKey _snapshotBoundary = GlobalKey();
 
@@ -196,7 +200,7 @@ class MapLibreMapStateNative extends MapLibreMapState {
         extent: extent,
         eventMask: _eventMask = effectiveWidget.eventMask,
         fastPforEnabled: options.fastPforEnabled,
-        localIdeographFontFamily: options.localIdeographFontFamily,
+        localIdeographs: options.localIdeographFontFamily?.isNotEmpty ?? false,
         setUp: _setUp,
         onEvent: _onRuntimeEvent,
         onFrameShown: _onFrameShown,
@@ -307,7 +311,6 @@ class MapLibreMapStateNative extends MapLibreMapState {
     // style once it loads, but only while no camera change happened. Setting
     // camera constraints is one, so they follow the first style.
     _constraintsAfterStyle = initCamera == null;
-    _applyDebugOverlays(map, options.debugOverlays, const .none());
     await Future.wait([
       if (initCamera != null) ...[
         _applyOptions(),
@@ -357,19 +360,6 @@ class MapLibreMapStateNative extends MapLibreMapState {
     );
   }
 
-  /// Submits the debug overlays that differ from [previous].
-  void _applyDebugOverlays(
-    mln.MapHandle map,
-    MapDebugOverlays overlays,
-    MapDebugOverlays previous,
-  ) {
-    final flags = overlays.toMln();
-    if (flags != previous.toMln()) map.discarding.setDebugFlags(flags);
-    if (overlays.renderingStats != previous.renderingStats) {
-      map.discarding.setRenderingStatsViewEnabled(overlays.renderingStats);
-    }
-  }
-
   @override
   void setRenderingPaused({required bool paused}) {
     _renderer?.paused = paused;
@@ -386,13 +376,6 @@ class MapLibreMapStateNative extends MapLibreMapState {
   void didUpdateWidget(covariant MapLibreMap oldWidget) {
     final options = widget.options;
     if (oldWidget.options != options) unawaited(_applyOptions());
-    if (_map case final map?) {
-      _applyDebugOverlays(
-        map,
-        options.debugOverlays,
-        oldWidget.options.debugOverlays,
-      );
-    }
     if (oldWidget.options.style != options.style) {
       unawaited(_setStyle(options.style));
     } else if (oldWidget.options.globalState != options.globalState) {
@@ -409,7 +392,7 @@ class MapLibreMapStateNative extends MapLibreMapState {
     final map = _map;
     if (map == null) return;
     _cancelAnimation();
-    _endFling();
+    _endGestureMotion();
     _nextChangeReason = CameraChangeReason.programmatic;
     map.discarding.updateCamera(
       mln.CameraUpdate(camera: camera.toCameraUpdate().toMln()),
@@ -434,6 +417,7 @@ class MapLibreMapStateNative extends MapLibreMapState {
     _animation = null;
     // Pending annotation work must not reach the map once it is gone.
     detachAnnotations();
+    _gestureCamera.dispose();
     style?.dispose();
     _loadingStyle?.dispose();
     _invalidateProjection();
@@ -468,14 +452,16 @@ class MapLibreMapStateNative extends MapLibreMapState {
         _onCameraChanged();
         // A gesture publishes one change per pointer update and ends with
         // the gesture instead, and an animation changes the camera once per
-        // transition until its last one ended.
+        // transition until its last one ended. The recognizer's gesture
+        // lasts through its glide and the snap to north after it.
         final snapshot = _map?.getSnapshot();
-        if (!_gestureActive &&
-            !_gestureFlinging &&
-            snapshot != null &&
-            !snapshot.transitionInProgress) {
-          _onCameraIdle();
+        if (snapshot == null ||
+            snapshot.transitionInProgress ||
+            snapshot.gestureInProgress) {
+          return;
         }
+        _endFling();
+        _onCameraSettled();
       case mln.RuntimeEventType.mapStyleLoaded:
         unawaited(_onStyleLoaded());
       case mln.RuntimeEventType.mapIdle:
@@ -633,10 +619,28 @@ class MapLibreMapStateNative extends MapLibreMapState {
     _shownProjection?.release();
     _shownProjection = projection;
     final shown = frame.view.camera.toCameraPosition();
-    final resized = frame.generation != _shownExtentGeneration;
+    final terrain = style?.terrain;
+    // Over terrain, every frame may draw heights that its tiles just loaded.
+    final viewChanged =
+        frame.generation != _shownExtentGeneration ||
+        frame.view.projection != _shownViewProjection ||
+        terrain != null ||
+        terrain != _shownTerrain;
     _shownExtentGeneration = frame.generation;
-    if (shown == camera && !resized) return;
-    setState(() => camera = shown);
+    _shownViewProjection = frame.view.projection;
+    _shownTerrain = terrain;
+    if (shown == camera && !viewChanged) return;
+    setState(() {
+      camera = shown;
+      if (viewChanged) viewRevision++;
+    });
+  }
+
+  /// Ends the move once neither a gesture, its glide, nor the gesture
+  /// recognizer's eases move the camera.
+  void _onCameraSettled() {
+    if (_gestureActive || _gestureCamera.moves) return;
+    _onCameraIdle();
   }
 
   void _onCameraIdle() {
@@ -654,7 +658,7 @@ class MapLibreMapStateNative extends MapLibreMapState {
     mln.MapHandle map,
     mln.CameraUpdate update,
   ) async {
-    _endFling();
+    _endGestureMotion();
     _nextChangeReason = CameraChangeReason.programmatic;
     final animates =
         update.mode != mln.CameraUpdateMode.jump && !isRenderingPaused;
@@ -743,12 +747,6 @@ class MapLibreMapStateNative extends MapLibreMapState {
     if (map == null || _disposed) return null;
     return map.getSnapshot().view.camera.toCameraPosition();
   }
-
-  // Gestures
-
-  /// Applies [delta] without waiting for it, in order with later commands.
-  void _applyDelta(mln.CameraDelta delta) =>
-      _map?.discarding.applyCameraDelta(delta);
 
   @override
   Future<List<SourceFeature>> querySourceFeatures(
@@ -855,9 +853,7 @@ class MapLibreMapStateNative extends MapLibreMapState {
       throw StateError('The map has not been created yet.');
     }
     return _shownProjection ??
-        (_projection ??= mln.MapProjectionHandle.create(
-          map.getSnapshot().view,
-        ));
+        (_projection ??= map.projectionCreate(view: map.getSnapshot().view));
   }
 
   void _invalidateProjection() {
@@ -1112,12 +1108,126 @@ Map<String, Object?> _properties(Map<String, Object?> feature) =>
 /// [value], or null for the empty string that the C API reports as absent.
 String? _nonEmpty(String value) => value.isEmpty ? null : value;
 
-/// Applies gestures with the map's projection-aware camera deltas, which
-/// move, scale, rotate and tilt around a screen point.
+/// Applies gestures through the map's gesture recognizer, as camera deltas
+/// that move, scale, rotate and tilt around a screen point. The recognizer
+/// glides on after a release and eases discrete steps, such as a scroll
+/// wheel's, with the momentum and easing of the C library; see `gestures.md`.
 class _NativeGestureCamera implements GestureCameraSink {
   _NativeGestureCamera(this._state);
 
   final MapLibreMapStateNative _state;
+
+  /// The clock of the recognizer's inputs and ticks.
+  final _clock = Stopwatch()..start();
+
+  mln.GestureRecognizerHandle? _recognizer;
+
+  /// The next tick at a time the recognizer asked for, see [_schedule].
+  Timer? _tickTimer;
+
+  /// The frame callback of the next tick on a frame.
+  int? _frameTick;
+
+  /// Whether a discrete delta of [zoomBy] eases, until the recognizer asks
+  /// for no more frames.
+  var _easing = false;
+
+  /// Whether a released gesture may still glide. The map applies gesture
+  /// deltas later than they're sent, so camera changes from the gesture's
+  /// last moves can arrive before its momentum starts. The move ends with the
+  /// momentum, see [gestureEnd].
+  var _flinging = false;
+
+  /// Ends a fling that the recognizer started no glide for.
+  Timer? _flingTimeout;
+
+  /// Whether a released gesture's glide or the eases of discrete deltas may
+  /// still move the camera.
+  bool get moves => _flinging || _easing;
+
+  /// Stops tracking a running fling. Returns whether there was one.
+  bool stopFling() {
+    if (!_flinging) return false;
+    _flinging = false;
+    _flingTimeout?.cancel();
+    _flingTimeout = null;
+    return true;
+  }
+
+  double get _now => _clock.elapsedMicroseconds / 1000;
+
+  /// Hands [input] to the recognizer, which the map creates once it exists.
+  /// A [discrete] delta eases until the recognizer asks for no more frames.
+  void _handle(mln.GestureInput input, {bool discrete = false}) {
+    final map = _state._map;
+    if (map == null || _state._disposed) return;
+    final recognizer = _recognizer ??= map.gestureRecognizerCreate(
+      options: gestureOptions(),
+    );
+    if (discrete) _easing = true;
+    _schedule(recognizer.handle(input, _now));
+  }
+
+  /// Stops the eases of discrete deltas where they are, before a camera
+  /// change that isn't part of them. Returns whether they ran.
+  bool stopSteps() {
+    if (!_easing) return false;
+    _easing = false;
+    _tickTimer?.cancel();
+    _tickTimer = null;
+    if (_frameTick case final id?) {
+      SchedulerBinding.instance.cancelFrameCallbackWithId(id);
+      _frameTick = null;
+    }
+    final recognizer = _recognizer;
+    if (recognizer != null && !_state._disposed) {
+      recognizer.handle(const mln.GestureInput.deltaCancel(), _now);
+    }
+    return true;
+  }
+
+  /// Ticks the recognizer when [result] asks for it: on the next frame
+  /// while it eases or glides, or at a time for the end of idle deltas.
+  void _schedule(mln.GestureResult result) {
+    _tickTimer?.cancel();
+    _tickTimer = null;
+    final wasEasing = _easing;
+    // Frames also come while a glide may reach a notch, which the glide's
+    // own camera changes end.
+    _easing = _easing && result.nextTick == mln.GestureNextTick.frame;
+    if (result.nextTick == mln.GestureNextTick.frame) {
+      if (_frameTick == null) {
+        final scheduler = SchedulerBinding.instance;
+        _frameTick = scheduler.scheduleFrameCallback((_) {
+          _frameTick = null;
+          _tick();
+        });
+        scheduler.scheduleFrame();
+      }
+    } else if (result.nextTick == mln.GestureNextTick.at) {
+      final delay = max(0, result.nextTickMs - _now);
+      _tickTimer = Timer(Duration(microseconds: (delay * 1000).round()), _tick);
+    }
+    if (wasEasing && !_easing) _state._onCameraSettled();
+  }
+
+  void _tick() {
+    final recognizer = _recognizer;
+    if (recognizer == null || _state._disposed) return;
+    _schedule(recognizer.tick(_now));
+  }
+
+  /// Releases the recognizer with the map.
+  void dispose() {
+    _tickTimer?.cancel();
+    if (_frameTick case final id?) {
+      SchedulerBinding.instance.cancelFrameCallbackWithId(id);
+      _frameTick = null;
+    }
+    _flingTimeout?.cancel();
+    _recognizer?.release();
+    _recognizer = null;
+  }
 
   @override
   void gestureStart() {
@@ -1131,112 +1241,103 @@ class _NativeGestureCamera implements GestureCameraSink {
       .._onCameraIdle()
       .._gestureActive = true
       .._nextChangeReason = CameraChangeReason.gesture;
-    _state._applyDelta(
-      const mln.CameraDelta(gesturePhase: mln.GesturePhase.begin),
-    );
   }
 
   @override
   void gestureUpdate(GestureCameraUpdate update) {
-    final scales = update.zoomBy != 0;
-    final rotates = update.rotateBy != 0;
-    final tilts = update.pitchBy != 0;
     final around = update.around;
-    _state._applyDelta(
-      mln.CameraDelta(
-        offset: update.pans ? (update.panTo! - update.panFrom!).toMln() : null,
-        scale: scales ? pow(2, update.zoomBy).toDouble() : null,
-        bearing: rotates ? update.rotateBy : null,
-        pitch: tilts ? update.pitchBy : null,
-        // The C API rejects an anchor without a scale, bearing or pitch.
-        anchor: around != null && (scales || rotates || tilts)
-            ? around.toMln()
-            : null,
-        gesturePhase: mln.GesturePhase.update,
+    _handle(
+      mln.GestureInput.delta(
+        mln.GestureDelta(
+          hasAnchor: around != null,
+          anchor: around?.toMln() ?? const mln.ScreenPoint(),
+          pan: update.pans
+              ? (update.panTo! - update.panFrom!).toMln()
+              : const mln.ScreenPoint(),
+          zoom: update.zoomBy,
+          bearing: update.rotateBy,
+          pitch: update.pitchBy,
+        ),
       ),
     );
   }
 
-  /// Continues a flick as the map's own gesture momentum, which slows each
-  /// of its pan, zoom and rotation on its own, and which the next gesture
-  /// stops. The map ignores a release too slow to fling.
+  /// Continues a flick with the recognizer's momentum, which slows each of
+  /// its pan, zoom and rotation on its own, snaps the bearing to north when
+  /// close, and which the next gesture stops. A release too slow for it
+  /// doesn't glide.
   @override
   void gestureEnd({GestureVelocity velocity = GestureVelocity.zero}) {
     if (!_state._gestureActive) return;
     _state._gestureActive = false;
-    if (velocity.isZero) {
-      _state
-        .._applyDelta(const mln.CameraDelta(gesturePhase: mln.GesturePhase.end))
-        .._onCameraIdle();
+    final around = velocity.around;
+    _handle(
+      mln.GestureInput.deltaEnd(
+        mln.GestureDeltaEnd(
+          // A zero fling glides nowhere.
+          hasFling: true,
+          fling: mln.GestureFling(
+            hasAnchor: around != null,
+            anchor: around?.toMln() ?? const mln.ScreenPoint(),
+            pan: velocity.pan.toMln(),
+            zoom: velocity.zoom,
+            bearing: velocity.rotate,
+          ),
+        ),
+      ),
+    );
+    if (velocity.isZero && !_maySnap) {
+      _state._onCameraSettled();
       return;
     }
-    final map = _state._map;
-    if (map == null) return;
-    final anchor = velocity.around?.toMln();
-    final fling = ++_state._flings;
-    _state._gestureFlinging = true;
-    // Not discarded: a fling that the map rejects never runs its end handler,
-    // so it ends here.
-    final applied = map.applyCameraDelta(
-      mln.CameraDelta(
-        gesturePhase: mln.GesturePhase.end,
-        momentum: mln.GestureMomentum(
-          pan: mln.PanMomentum(
-            velocity: velocity.pan == Offset.zero ? null : velocity.pan.toMln(),
-          ),
-          zoom: mln.AnchoredMomentum(
-            velocity: velocity.zoom == 0 ? null : velocity.zoom,
-            anchor: anchor,
-          ),
-          bearing: mln.AnchoredMomentum(
-            velocity: velocity.rotate == 0 ? null : velocity.rotate,
-            anchor: anchor,
-          ),
-        ),
-        // Ends the move once the momentum stops, at once when it doesn't
-        // move, unless another gesture took over.
-        animation: mln.AnimationOptions(
-          endHandler: mln.CameraTransitionHandler(
-            callback: (_) {
-              // A later gesture or camera change already ended this fling's
-              // move, and may have started its own.
-              if (_state._flings != fling) return;
-              _state._endFling();
-            },
-          ),
-        ),
-      ),
-    );
-    unawaited(
-      applied.then<void>(
-        (_) {},
-        onError: (Object _) {
-          if (_state._flings == fling) _state._endFling();
-        },
-      ),
-    );
+    // The last change of the glide or snap ends the move. A release too slow
+    // to glide makes no change, so the move ends once the map reports the
+    // gesture over.
+    _flinging = true;
+    _awaitGestureEnd();
   }
 
+  /// Whether the recognizer may snap the bearing to north after a release.
+  bool get _maySnap {
+    final bearing = _state._readCamera()?.bearing;
+    if (bearing == null) return false;
+    final fromNorth = (bearing + 180) % 360 - 180;
+    return fromNorth != 0 && fromNorth.abs() <= northSnapDegrees;
+  }
+
+  /// Ends the fling once the map's gesture ended without a camera change
+  /// that would end it.
+  void _awaitGestureEnd() {
+    _flingTimeout?.cancel();
+    _flingTimeout = Timer(const Duration(milliseconds: 250), () {
+      final snapshot = _state._map?.getSnapshot();
+      if (snapshot != null &&
+          (snapshot.transitionInProgress || snapshot.gestureInProgress)) {
+        _awaitGestureEnd();
+        return;
+      }
+      _state._endFling();
+    });
+  }
+
+  /// Zooms by a discrete step, which the recognizer eases and merges with
+  /// the steps that follow quickly, as of a scroll wheel.
   @override
-  void zoomBy(
-    double levels,
-    Offset around, {
-    Duration duration = Duration.zero,
-  }) {
+  void zoomBy(double levels, Offset around) {
     _state
       .._cancelAnimation()
       .._endFling()
       .._nextChangeReason = CameraChangeReason.gesture;
-    _state._applyDelta(
-      mln.CameraDelta(
-        scale: pow(2, levels).toDouble(),
-        anchor: around.toMln(),
-        animation: duration == Duration.zero
-            ? const mln.AnimationOptions()
-            : mln.AnimationOptions(
-                durationMs: duration.inMilliseconds.toDouble(),
-              ),
+    _handle(
+      mln.GestureInput.delta(
+        mln.GestureDelta(
+          hasAnchor: true,
+          anchor: around.toMln(),
+          discrete: true,
+          zoom: levels,
+        ),
       ),
+      discrete: true,
     );
   }
 }

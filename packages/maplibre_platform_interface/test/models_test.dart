@@ -555,10 +555,6 @@ void main() {
         'OfflineDownloadException: A resource of offline region 3 failed to '
         'load (notFound): HTTP 404',
       );
-      const limit = OfflineTileCountLimitException(regionId: 3, limit: 6000);
-      expect(limit.message, contains('6000 tiles'));
-      expect(limit, isA<OfflineDownloadException>());
-      expect(limit.regionId, 3);
     });
   });
 
@@ -829,6 +825,25 @@ void main() {
       expect(options.scaled(2), options.scaled(2));
       expect(options.scaled(2).hashCode, options.scaled(2).hashCode);
       expect(options, isNot(const StyleImageOptions()));
+    });
+  });
+  group('StyleTerrain', () {
+    StyleTerrain terrain(double exaggeration) =>
+        StyleTerrain(sourceId: 'dem', exaggeration: exaggeration);
+
+    test('encodes the terrain of the style spec', () {
+      expect(const StyleTerrain(sourceId: 'dem').toJson(), {
+        'source': 'dem',
+        'exaggeration': 1,
+      });
+      expect(terrain(2).toJson(), {'source': 'dem', 'exaggeration': 2});
+    });
+
+    test('compares by value', () {
+      expect(terrain(2), terrain(2));
+      expect(terrain(2).hashCode, terrain(2).hashCode);
+      expect(terrain(2), isNot(terrain(3)));
+      expect(terrain(2), isNot(const StyleTerrain(sourceId: 'other')));
     });
   });
 }

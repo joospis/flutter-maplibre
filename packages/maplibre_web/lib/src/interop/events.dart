@@ -82,6 +82,12 @@ abstract class MapEventType {
 
   /// Fired when the map switches its projection.
   static const projectionTransition = 'projectiontransition';
+
+  /// Fired after the map was resized.
+  static const resize = 'resize';
+
+  /// Fired when the terrain of the map is set or removed.
+  static const terrain = 'terrain';
 }
 
 /// An error event of the map, see [MapEventType.error].

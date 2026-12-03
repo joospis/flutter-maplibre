@@ -130,6 +130,12 @@ extension type JsMap._(Camera _) implements Camera {
   /// Update the max zoom level.
   external void setMaxZoom(double? maxZoom);
 
+  /// The min zoom level.
+  external num getMinZoom();
+
+  /// The max zoom level.
+  external num getMaxZoom();
+
   /// Update the min camera pitch / tilt.
   external void setMinPitch(double? minPitch);
 
@@ -192,6 +198,12 @@ extension type JsMap._(Camera _) implements Camera {
   ///
   /// https://maplibre.org/maplibre-style-spec/projection/
   external void setProjection(ProjectionSpecification projection);
+
+  /// Draws the map on the terrain [terrain], a terrain specification, or flat
+  /// with null.
+  ///
+  /// https://maplibre.org/maplibre-gl-js/docs/API/classes/Map/#setterrain
+  external void setTerrain(JSObject? terrain);
 
   /// Get a Source by its id.
   external SourceSpecification? getSource(String id);

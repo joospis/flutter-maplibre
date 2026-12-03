@@ -15,8 +15,8 @@
   movement. The input names are Flutter's (`pinch`, `scrollWheel`,
   `doubleTapDrag`, `fling`) rather than Compose's (`transform`, `scroll`,
   `tapDrag`, momentum), and `secondaryDrag` matches `onSecondaryClick`. The
-  C API has no gesture switches, only `mln_map_apply_camera_delta`. A
-  new gesture, or an option such as cooperative gestures for maps in a
+  map's gesture recognizer has no gesture switches, only the deltas it
+  gets. A new gesture, or an option such as cooperative gestures for maps in a
   scrolling list, is a new optional field, not a breaking change. A switch
   exists only for a gesture `MapGestureDetector` recognizes: there are no
   keyboard or box zoom switches until those are implemented.
@@ -105,20 +105,28 @@
   only the last pointer's), and a pinch's zoom and rotation velocities from
   a `VelocityTracker` over the steps it applied; fling inertia runs in the
   platform. Discrete zooms (wheel, double tap) use `zoomBy`.
-- **Native applies steps with `mln_map_apply_camera_delta`**, the C API's
-  equivalent of mbgl's moveBy/scaleBy/rotateBy/pitchBy, one atomic delta per
-  step with the gesture phase. A released gesture flings as the map's
-  gesture momentum (`mln_gesture_momentum` on the end delta, with the core's
-  default friction decay for pan, zoom and bearing), which the next
-  gesture's begin stops. Native and web feel different on purpose: native
-  uses the core's fling. The move ends from the end delta's transition end
-  handler, which also runs at once for a release too slow to fling. Until
-  then camera changes don't end the move, as the map applies the last
-  steps after the release. A fling that the map rejects, or a camera change
-  that isn't part of it (a gesture start, `zoomBy`, `moveCamera`,
-  `animateCamera`), ends the fling's move at once, so that a fling whose
-  handler never ran can't keep later moves from ending; an older fling's
-  handler then does nothing.
+- **Native hands the steps to the map's gesture recognizer
+  (`GestureRecognizerHandle`) as camera deltas, not raw pointers.** A step
+  is a continuous delta, `zoomBy` a discrete one that the recognizer eases
+  and merges with quick followers (a scroll wheel), and `gestureEnd` a delta
+  end whose fling carries the Dart release velocity. The recognizer applies
+  them with the core's projection-aware camera math, glides with its
+  momentum and snaps a bearing that ends within 7° to north. The momentum,
+  snap and delta easing are the constants of `gesture_momentum.dart` and
+  `step_ease.dart` in the platform interface, which native passes as the
+  recognizer's options and web uses itself, so both behave alike (friction
+  with a 140 ms half-life; pan from 200 px/s, capped at 10000; zoom at most
+  2.5 levels; bearing from 60°/s). Raw pointers would bypass Flutter's gesture
+  arena, `preventDefault` and annotation dragging, so recognition stays in
+  `MapGestureDetector`. The sink ticks the recognizer on the next frame or
+  at the time its result asks for, and the move ends once no gesture, glide
+  or ease runs: with the first camera change after which the map's snapshot
+  reports neither `gestureInProgress` (which lasts through the glide and
+  snap) nor a transition, or, when no change follows, once a 250 ms check
+  finds both over. A camera change that isn't part of the glide (a gesture
+  start, `zoomBy`, `moveCamera`, `animateCamera`) ends the glide's move at
+  once, and `moveCamera` and `animateCamera` cancel the eases of discrete
+  deltas (`GestureInput.deltaCancel`).
 - **On a Mercator map, web pans by working out the camera center in Dart**
   (`mercator_pan.dart`, as gl-js's own `setLocationAtPoint`) and jumps to
   it. gl-js's `easeTo` with a `center` and an `offset` constrains the
@@ -149,16 +157,24 @@
   cursor in a corner), so zoom, rotation and pitch around a point don't use
   it: the web sink changes the camera, puts the location back with the pan
   step, reads the result and restores the camera, all without reporting
-  events, and then applies the result in one `jumpTo`, or one animated
-  `easeTo` for a double tap. Wheel, pinch and double-tap zoom then keep the
-  location under the cursor within 0.01 px on the globe and on Mercator.
-  One gesture reports one camera move, although gl-js fires
-  movestart/moveend per step.
-  A release flings with gl-js's own inertia constants (linearity 0.3,
-  ease-out bezier; max speed and deceleration 1400 px/s and 2500 px/s² for
-  pan, 40 and 20 levels for zoom, 360° and 1000° for bearing) in one
-  `easeTo`, whose zoom and bearing target comes from the same exact-around
-  step.
+  events, and then applies the result in one `jumpTo`. Wheel, pinch and
+  double-tap zoom then keep the location under the cursor within 0.01 px on
+  the globe and on Mercator. One gesture reports one camera move, although
+  gl-js fires movestart/moveend per step.
+  `zoomBy` eases as the recognizer eases discrete deltas, ported to Dart in
+  `step_ease.dart`: over 200 ms on CSS's `ease` curve, within the zoom
+  range, at most 1 level per frame, and a step during an ease retargets it
+  at its current speed, so a quick run of wheel notches merges into one
+  ease that speeds up. A frame callback applies each frame's share through
+  the same exact-around step. A pointer that goes down stops the ease, a
+  pointer gesture that ends while it runs glides on once it ends, and
+  `moveCamera` and `animateCamera` stop it.
+  A release glides with the recognizer's momentum from
+  `gesture_momentum.dart`, in one `easeTo` whose easing follows the
+  friction curve and whose zoom and bearing target comes from the same
+  exact-around step, so a fling ends where it would on native. A gesture
+  that turned the map snaps to north as native does: within the glide, or
+  in a 300 ms ease of its own when nothing glides.
 - **Globe on web needs no forwarding to gl-js handlers.** Measured with
   gl-js 5.24 at 1024×768: the grabbed point stays within 0.1 px at zoom 2 and
   above, also at 80° N and pitched 45°. At zoom 1 a drag from the center to

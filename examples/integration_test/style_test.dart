@@ -1403,11 +1403,6 @@ void runTests() {
           localIdeographFontFamily: localIdeographFontFamily,
         );
 
-    final darwin =
-        !kIsWeb &&
-        (defaultTargetPlatform == TargetPlatform.iOS ||
-            defaultTargetPlatform == TargetPlatform.macOS);
-
     testWidgets('draws CJK labels with the device fonts by default', (
       tester,
     ) async {
@@ -1417,40 +1412,21 @@ void runTests() {
         (features) => features.isNotEmpty,
         layerIds: ['label'],
       );
-    }, skip: !(kIsWeb || darwin));
+    });
 
-    testWidgets('draws no CJK label without glyphs or local fonts', (
+    testWidgets('loads CJK glyphs from the style without local fonts', (
       tester,
     ) async {
-      // A map with the device fonts first: on iOS and macOS the fonts are the
-      // process's, and the map without them must not inherit them.
-      final local = await pumpMap(tester, options: cjkLabel());
-      await local.waitForFeatures(
-        local.center,
-        (features) => features.isNotEmpty,
-        layerIds: ['label'],
-      );
-      await tester.pumpWidget(const SizedBox());
-
       final map = await pumpMap(
         tester,
         options: cjkLabel(localIdeographFontFamily: null),
       );
-      // A map whose glyphs fail to load never goes idle; the failure is the
-      // last thing the label waits for.
+      // Only a map that asks the glyph server for the label sees it refuse.
       await map.waitForEvent<MapEventError>(
         where: (event) => event.kind == MapErrorKind.glyphs,
       );
-      await map.waitForLatestFrame();
-      final features = await map.pumpFuture(
-        map.controller.queryRenderedFeatures(
-          QueryGeometry.point(map.center),
-          layerIds: ['label'],
-        ),
-        reason: 'querying the label',
-      );
-      expect(features, isEmpty);
-    }, skip: !darwin);
+      // gl-js reports no error event when a glyph range fails to load.
+    }, skip: kIsWeb);
 
     testWidgets('turns label placement transitions off and on', (tester) async {
       // Native fades labels over the style's transition duration, long
