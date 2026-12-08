@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:maplibre_native/src/android/android_plugin.dart';
 import 'package:maplibre_native/src/extensions.dart';
 import 'package:maplibre_native/src/logging.dart';
+import 'package:maplibre_native/src/runtime_hook.dart';
 import 'package:maplibre_native_ffi/maplibre_native_ffi.dart';
 import 'package:maplibre_platform_interface/maplibre_platform_interface.dart'
     show MapLibreNetwork, RequestHeaders;
@@ -58,6 +59,7 @@ Future<RuntimeHandle> createRuntime() async {
     _appliedTransform = MapLibreNetwork.urlTransform != null;
   }
   try {
+    await onRuntimeCreated?.call(runtime);
     // A new runtime has no headers and no transform, so it only needs the
     // ones that are set.
     await _applyNetwork(
