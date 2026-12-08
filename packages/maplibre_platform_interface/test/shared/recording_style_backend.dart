@@ -107,6 +107,12 @@ class RecordingStyleBackend implements StyleBackend {
   }
 
   @override
+  Future<void> invalidateSourceTiles(String id) {
+    calls.add('invalidateSourceTiles $id');
+    return _done();
+  }
+
+  @override
   void setFeatureState(FeatureRef feature, Map<String, Object?> state) =>
       calls.add('setFeatureState $feature $state');
 

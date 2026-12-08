@@ -78,5 +78,8 @@ own, which reach the native code with each tile request:
 }
 ```
 
-`style.sources` reads such a source as a plain `Source`. Not on web, where the
-callback is never called.
+`style.sources` reads such a source as a plain `Source`. When what the native
+code answers changes, such as a setting its tiles depend on,
+`style.sources.invalidateTiles('contours')` makes the map drop the source's
+tiles and ask for them again. Not on web, where the callback is never called
+and `invalidateTiles` throws an `UnsupportedError`.

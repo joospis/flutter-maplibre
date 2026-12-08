@@ -214,6 +214,20 @@ final class StyleSources extends Iterable<Source> implements Listenable {
     await _backend.setTileJsonUrl(id, url, specification);
   }
 
+  /// Makes the source [id], of a type registered with
+  /// [MapLibreRegistry.onBuild], load its tiles anew: the map drops the tiles
+  /// it shows and has cached, and asks the source for them again.
+  ///
+  /// Use it when what the native code answers changed, such as a setting
+  /// that its tiles depend on. Fails with an [ArgumentError] if the style has
+  /// no source [id], and fails if it is a built-in source type. Not on web,
+  /// where it throws an [UnsupportedError].
+  Future<void> invalidateTiles(String id) async {
+    if (_detachedOrWarn()) return;
+    _sourceOfType<Source>(id);
+    await _backend.invalidateSourceTiles(id);
+  }
+
   /// Merges [state] into the feature state of [feature]: its keys replace the
   /// same keys of the feature, and the other keys stay.
   ///

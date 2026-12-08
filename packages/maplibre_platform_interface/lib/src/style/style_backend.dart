@@ -64,6 +64,10 @@ abstract interface class StyleBackend {
     Map<String, Object?> specification,
   );
 
+  /// Clears the tiles of the source [id], of a registered type, so that they
+  /// load anew.
+  Future<void> invalidateSourceTiles(String id);
+
   /// Merges [state] into the feature state of [feature].
   void setFeatureState(FeatureRef feature, Map<String, Object?> state);
 

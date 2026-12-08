@@ -444,6 +444,19 @@ void main() {
       expect(sources.updateTileJsonUrl('none', ''), throwsArgumentError);
     });
 
+    test(
+      'reads a source of a registered type and invalidates its tiles',
+      () async {
+        sources.load({
+          'contours': {'type': 'my-contours', 'unit': 'ft'},
+        });
+        expect(sources['contours'].runtimeType, Source);
+        await sources.invalidateTiles('contours');
+        expect(backend.calls.last, 'invalidateSourceTiles contours');
+        expect(sources.invalidateTiles('none'), throwsArgumentError);
+      },
+    );
+
     test('merges TileJSON info, which an update does not carry over', () async {
       await sources.add(const RasterSource.url(id: 'r', url: 'https://a'));
       expect(

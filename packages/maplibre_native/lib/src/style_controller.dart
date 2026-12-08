@@ -258,6 +258,11 @@ class StyleControllerNative extends StyleController
     Map<String, Object?> specification,
   ) => _replaceTileSource(id, specification);
 
+  @override
+  Future<void> invalidateSourceTiles(String id) async {
+    await _map.clearSourceTiles(id);
+  }
+
   /// The C API can't change the tiles or URL of a source, so this removes the
   /// layers that use the source, swaps the source and adds the layers back at
   /// their positions, all in one command group. The layer objects stay

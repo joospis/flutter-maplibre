@@ -17,6 +17,8 @@
 
 - `MapLibreRegistry.onBuild` registers native source types, layer types and
   expression functions on the registry that every map shares. Not on web.
+- `StyleSources.invalidateTiles` makes a source of a registered type load its
+  tiles anew. Not on web.
 - The globe and vertical perspective projections and the style's light on
   every platform.
 - 3D terrain with `StyleController.setTerrain` and `terrain`.

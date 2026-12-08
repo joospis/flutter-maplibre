@@ -278,6 +278,10 @@ class StyleControllerWeb extends StyleController
   ) async => _map.getSource(id)!.setUrl(url);
 
   @override
+  Future<void> invalidateSourceTiles(String id) async =>
+      throw UnsupportedError('Source types of your own are not on web.');
+
+  @override
   void setFeatureState(FeatureRef feature, Map<String, Object?> state) =>
       _map.setFeatureState(
         _featureTarget(feature.sourceId, feature.sourceLayer, feature.id),
