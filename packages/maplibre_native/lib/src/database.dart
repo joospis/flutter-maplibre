@@ -7,7 +7,7 @@ import 'package:maplibre_native/src/extensions.dart';
 import 'package:maplibre_native/src/logging.dart';
 import 'package:maplibre_native_ffi/maplibre_native_ffi.dart';
 import 'package:maplibre_platform_interface/maplibre_platform_interface.dart'
-    show MapLibreNetwork, RequestHeaders;
+    show MapLibreNetwork, MapLibreRegistry, RequestHeaders;
 import 'package:path_provider/path_provider.dart';
 
 Future<String>? _databasePath;
@@ -31,8 +31,8 @@ Future<String> _createDatabasePath() async {
   return '${directory.path}${Platform.pathSeparator}maplibre_native.db';
 }
 
-/// Creates a runtime on the shared database. Runtimes on one database share
-/// its resource cache and offline regions.
+/// Creates a runtime on the shared database and the shared registry. Runtimes
+/// on one database share its resource cache and offline regions.
 ///
 /// The runtime requests its resources with the settings of
 /// [MapLibreNetwork], also after they change, and its log reaches
@@ -44,7 +44,7 @@ Future<RuntimeHandle> createRuntime() async {
   _applyNetworkStatus();
   listenToLog();
   final runtime = RuntimeHandle.create(
-    options: RuntimeOptions(cachePath: path),
+    options: RuntimeOptions(cachePath: path, registry: sharedRegistry()),
   );
   // Known before the first settings are applied, so a change meanwhile
   // reaches it too. Its commands run in order, so the latest settings win.
@@ -74,6 +74,34 @@ Future<RuntimeHandle> createRuntime() async {
   }
   return runtime;
 }
+
+/// The registry with the types of [MapLibreRegistry.onBuild], or null for the
+/// library's default registry when it is not set.
+///
+/// Built once, when the first runtime is created, and shared by every runtime
+/// after it. Runtimes keep their own reference to it. When the callback
+/// throws, nothing is built, and the next call tries again.
+@visibleForTesting
+RegistryHandle? sharedRegistry() {
+  if (MapLibreRegistry.isBuilt) return _registry;
+  RegistryHandle? registry;
+  final onBuild = MapLibreRegistry.onBuild;
+  if (onBuild != null) {
+    final builder = RegistryBuilderHandle.create();
+    try {
+      builder.registerBuiltins();
+      onBuild(builder.id);
+      registry = builder.build();
+    } finally {
+      builder.release();
+    }
+  }
+  _registry = registry;
+  MapLibreRegistry.markBuilt();
+  return registry;
+}
+
+RegistryHandle? _registry;
 
 /// The runtimes that [createRuntime] created, to apply [MapLibreNetwork]
 /// changes to. Closed ones are dropped at the next change or creation.

@@ -16,6 +16,21 @@
   and the process apart; later only changes are set. A change of one setting
   doesn't send the others to the runtimes again. Not on web, as gl-js has no
   equivalent. Resource providers are not exposed yet.
+- **The registry of style types is static, `MapLibreRegistry.onBuild`, and
+  is built once.** Every runtime takes its registry at creation, and the
+  `OfflineManager` has a runtime of its own whose downloads read the same
+  styles as the maps, so it can't be a `MapOptions` setting. The callback
+  gets the raw `mln_registry_builder` handle, with the built-ins registered,
+  and not a `maplibre_native_ffi` type, which the shared API can't name; apps
+  register their types from native code, as the C API's source callbacks run
+  on library threads, which Dart can't answer. `createRuntime()` builds the
+  registry at the first runtime and shares it; setting a different callback
+  after that throws a `StateError`, because runtimes that already exist can't
+  take new types, and maps whose styles name a type that only some runtimes
+  know would fail at random. A callback that throws builds nothing, so the
+  next runtime calls it again. Not on web, where gl-js's `addSourceType`
+  takes JavaScript classes, not native code; the callback is never called
+  there.
 - **Events follow the "Events" rules of the [API guidelines](../../website/docs/contributing/api-guidelines.md).** The
   former `onEvent` took a sealed event, so every new event broke the
   exhaustive switches of apps. An unsubscribed callback costs nothing:

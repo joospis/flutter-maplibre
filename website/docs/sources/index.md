@@ -52,3 +52,31 @@ await style.sources.remove('points');
 
 See [GeoJSON](geojson.md#update-the-data) and [Tiles](tiles.md) for what the
 updates do.
+
+## Source types of your own
+
+`MapLibreRegistry.onBuild` adds source types to the built-in ones, such as a
+source whose tiles native code of your app makes instead of a server. It gets
+the raw handle of a registry builder of the C library, on which native code
+registers its types with `mln_registry_builder_register_source_type`, before
+the callback returns. Set it before the first map or `OfflineManager` starts:
+
+```dart
+void main() {
+  MapLibreRegistry.onBuild = (builder) => registerTileSources(builder);
+  runApp(const MyApp());
+}
+```
+
+It is called once, and every map shares the registry. A style names the type
+of a registered source in its `type`, and can give the source fields of its
+own, which reach the native code with each tile request:
+
+```json
+"sources": {
+  "contours": { "type": "my-contours", "unit": "ft" }
+}
+```
+
+`style.sources` reads such a source as a plain `Source`. Not on web, where the
+callback is never called.
